@@ -12,7 +12,7 @@ categories = ["command-line-utilities"]
 homepage = "https://github.com/Kono-o/loopfetch"
 documentation = "https://docs.rs/loopfetch"
 [dependencies]
-katatui = { path = "../katatui" }
+katatui = { path = "../../dev/glass/katatui" }
 # use this instead when compiling from github
 # katatui = { git = "https://github.com/Kono-o/katatui.git" }
 # or just crates io link: https://crates.io/crates/katatui

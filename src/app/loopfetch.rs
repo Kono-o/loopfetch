@@ -110,10 +110,10 @@ impl App for LoopFetch {
    const CONFIG_FILE: Option<&'static str> = Some("init.lua");
    const DEFAULT_CONFIG_SRC: &'static str = include_str!("../default.lua");
 
-   fn init(mut tui: TUIMutRef) -> Self {
+   fn init(mut tui: TUIMutRef, buf: &mut Buffer) -> Self {
       let settings = SETTINGS::default();
       let mut app = Self {
-         info: INFO::fetch(&settings),
+         info: INFO::fetch(),
          settings,
          info_box: InfoBox::default(),
          asci_box: AsciBox::default(),
@@ -125,7 +125,7 @@ impl App for LoopFetch {
 
    fn logic(&mut self, mut tui: TUIMutRef, event: Option<Event>) {
       if tui.runtime.tick() % self.settings.rps == 0 {
-         self.info.refresh(&self.settings);
+         self.info.refresh();
          tui.debug.current_log.set_event_msg("refreshed fetch!")
       };
       if !tui.runtime.just_reloaded() {
@@ -361,19 +361,21 @@ impl LoopFetch {
                   let mut style = default_style;
 
                   if let Ok(Some(fg_hex)) = style_tbl.get::<Option<String>>("fg") {
-                     style = style.fg(hex_to_rgb(&fg_hex));
+                     style.fore(RGB::from_hex(&fg_hex));
                   }
 
                   if let Ok(Some(bg_hex)) = style_tbl.get::<Option<String>>("bg") {
-                     style = style.bg(hex_to_rgb(&bg_hex));
+                     style.back(RGB::from_hex(&bg_hex));
                   }
 
                   if let Ok(true) = style_tbl.get("bold") {
-                     style = style.add_modifier(Modifier::BOLD);
+                     style.bold();
                   }
-
+                  if let Ok(true) = style_tbl.get("underline") {
+                     style.underline();
+                  }
                   if let Ok(true) = style_tbl.get("italic") {
-                     style = style.add_modifier(Modifier::ITALIC);
+                     style.italic();
                   }
 
                   words.push(Word { text, style });

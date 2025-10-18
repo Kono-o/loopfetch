@@ -1,26 +1,48 @@
-use crate::app::SETTINGS;
 use katatui::mlua;
 use katatui::mlua::prelude::{LuaResult, LuaTable};
+use katatui::mlua::ObjectLike;
 use katatui::*;
+use libmacchina::traits::PackageManager;
 use libmacchina::{
-   traits::{GeneralReadout as _, ProductReadout as _, ShellFormat, ShellKind}, GeneralReadout,
+   traits::{
+      GeneralReadout as _, NetworkReadout as _, PackageReadout as _, ProductReadout as _,
+      ShellFormat, ShellKind,
+   }, GeneralReadout, NetworkReadout, PackageReadout,
    ProductReadout,
 };
-use mpris::{Player, PlayerFinder};
+use mpris::PlayerFinder;
 use nvml_wrapper::{
    enum_wrappers::device::{Clock, TemperatureSensor},
    Nvml,
 };
+use std::path::Path;
 use std::time::Duration;
-use std::{fs, path::Path};
-use sysinfo::{Disks, System};
+use sysinfo::{DiskKind, Disks, ProcessesToUpdate, System};
+
+const NOTFOUND: &str = "not-found";
 
 #[derive(Debug, Default)]
 pub struct Disk {
-   pub mnt: String,
-   pub name: String,
-   pub mem: Mem,
+   pub mnt: String,  //media/bob/DRIVE
+   pub name: String, //SANDISK USB
+   pub mem: Mem,     //spaces
+   pub kind: String, //hdd, ssd, unknown
+   pub fmt: String,  //ext4, ntfs, fat32
+   pub is_usb: bool,
 }
+
+#[derive(Debug, Default)]
+pub struct CPU {
+   pub name: String,    //AMD Ryzen 5 1600
+   pub cores: u32,      //12 cores
+   pub real_cores: u32, //6 cores
+   pub freq: u64,       //1.44 GHz
+   pub usage: u32,      //32%
+   pub temp: f32,       //70°C
+   pub ram: Mem,        //ram
+}
+
+use CPU as GPU;
 
 #[derive(Debug, Default)]
 pub struct Mem {
@@ -36,12 +58,11 @@ impl Mem {
 
 #[derive(Debug)]
 pub struct Media {
-   pub player: Player,
-   pub name: String,
-   pub song: String,
-   pub artist: String,
-   pub album: String,
-   pub art_url: String,
+   pub name: String,    //spotify
+   pub song: String,    //vicarious
+   pub artist: String,  //Tool
+   pub album: String,   //10000 days
+   pub art_url: String, //link to album art
    pub elapsed: Duration,
    pub length: Duration,
    pub paused: bool,
@@ -50,35 +71,38 @@ pub struct Media {
 pub struct INFO {
    pub gen_read: GeneralReadout,
    pub prod_read: ProductReadout,
+   pub net_read: NetworkReadout,
+   pub pkg_read: PackageReadout,
    pub sys: System,
    pub sys_disks: Disks,
-   pub player: Option<PlayerFinder>,
+   pub players: Option<PlayerFinder>,
 
-   pub user: String,
-   pub host: String,
-   pub device: String,
-   pub bios: String,
-   pub uptime: u64,
-   pub os_n: String,
-   pub os_v: String,
-   pub kern: String,
-   pub log_m: String,
-   pub desk_e: Option<String>,
-   pub win_m: String,
-   pub win_p: String,
-   pub comp: String,
-   pub term: String,
-   pub shell: String,
-   pub text_e: String,
-   pub cpu_n: String,
-   pub cpu_c: u8,
-   pub cpu_u: u8,
-   pub cpu_t: f32,
-   pub ram: Mem,
-   pub gpu_n: String,
-   pub gpu_f: f32,
-   pub gpu_t: f32,
-   pub vram: Mem,
+   //fetch vars
+   pub user: String,             //bob
+   pub host: String,             //bobs_pc
+   pub os: (String, String),     //Linux Mint 21.3
+   pub arch: String,             //x86_64
+   pub device: String,           //A320M-S2H
+   pub bios: (String, String),   //bios type (UEFI, etc), F23 (5.13)
+   pub kern: String,             //5.1.4-generic
+   pub uptime: u64,              //23034034 secs
+   pub procs: u32,               //no. of processes
+   pub pkgs: Vec<(String, u32)>, //(dpkg), 29 (flatpak)
+   pub pkgs_total: u32,          //no. of packages
+   pub shell: (String, String),  //fish 3.43
+   //pub text_e: (String, String), //nvim 0.1.0
+   pub resolution: String,
+   //boot_m: String            //grub
+   //pub init: String,         //systemd
+   //pub log_m: String,          //lightdm
+   pub win_m: String, //awesome
+   //pub win_p: String,          //X11 etc
+   pub desk_e: String,         //cinnamon
+   pub term: (String, String), //kitty 3.14.1
+   //pub font: (String, u32),    //font name, size
+   pub cpu: CPU,
+   pub swap: Mem,
+   pub gpu: GPU,
    pub disks: Vec<Disk>,
    pub media: Vec<Media>,
 }
@@ -111,119 +135,169 @@ impl VecMedia for Vec<Media> {
 }
 
 impl INFO {
-   pub fn fetch(settings: &SETTINGS) -> Self {
+   pub fn fetch() -> Self {
       let gen_read = GeneralReadout::new();
       let prod_read = ProductReadout::new();
+      let net_read = NetworkReadout::new();
+      let pkg_read = PackageReadout::new();
       let mut sys = System::new_all();
       let mut sys_disks = Disks::new_with_refreshed_list();
-      let player = match PlayerFinder::new() {
+      let players = match PlayerFinder::new() {
          Ok(pf) => Some(pf),
          _ => None,
       };
-      let (user, host, uptime) = get_user_host_uptime(&gen_read);
-      let (device, bios) = get_dev_bios(&prod_read);
-      let (os_n, os_v, kern) = get_os_kern();
-      let (log_m, win_m, win_p, desk_e) = get_managers(&gen_read);
-      let (term, shell, text_e) = get_tools(&gen_read);
-      let (cpu_n, cpu_c) = get_cpu(&gen_read);
-      let (cpu_u, cpu_t, ram) = get_cpu_stats(&gen_read, &sys);
-      let (gpu_n, gpu_f, gpu_t, vram) = get_gpu_stats();
+      let v = "0.0.0".to_string();
+      let (user, host) = get_user_host(&gen_read);
+      let os = get_os();
+      let arch = get_arch();
+      let device = get_device(&prod_read);
+      let bios = (get_bios(), v.clone());
+      let kern = get_kern();
+      let uptime = get_uptime(&gen_read);
+      let procs = get_procs(&mut sys);
+      let (pkgs, pkgs_total) = get_pkgs(&pkg_read);
+      let shell = (get_shell(&gen_read), v.clone());
+      let resolution = get_resolution(&gen_read);
+      let win_m = get_wm(&gen_read);
+      let desk_e = get_de(&gen_read);
+      let term = (get_term(&gen_read), v.clone());
+      let cpu = get_cpu(&gen_read, &mut sys);
+      let swap = get_swap(&sys);
+      let gpu = get_gpu();
       let disks = get_disks(&mut sys_disks);
-      let media = get_media(&player);
-      let comp = settings.vars().comp().to_string();
+      let media = get_media(players.as_ref());
 
       Self {
          gen_read,
          prod_read,
+         net_read,
+         pkg_read,
          sys,
          sys_disks,
-         player,
+         players,
+         //vars
          user,
          host,
+         os,
+         arch,
          device,
          bios,
-         uptime,
-         os_n,
-         os_v,
          kern,
-         log_m,
-         desk_e,
-         win_m,
-         win_p,
-         comp,
-         term,
+         uptime,
+         procs,
+         pkgs,
+         pkgs_total,
          shell,
-         text_e,
-         cpu_n,
-         cpu_c,
-         cpu_u,
-         cpu_t,
-         ram,
-         gpu_n,
-         gpu_f,
-         gpu_t,
-         vram,
+         resolution,
+         win_m,
+         desk_e,
+         term,
+         cpu,
+         swap,
+         gpu,
          disks,
          media,
       }
    }
 
-   pub fn refresh(&mut self, settings: &SETTINGS) {
-      (self.user, self.host, self.uptime) = get_user_host_uptime(&self.gen_read);
-      (self.term, self.shell, self.text_e) = get_tools(&self.gen_read);
-      (self.cpu_u, self.cpu_t, self.ram) = get_cpu_stats(&self.gen_read, &self.sys);
-      (self.gpu_n, self.gpu_f, self.gpu_t, self.vram) = get_gpu_stats();
+   pub fn refresh(&mut self) {
+      self.uptime = get_uptime(&self.gen_read);
+      self.cpu = get_cpu(&self.gen_read, &mut self.sys);
+      self.swap = get_swap(&self.sys);
+      self.gpu = get_gpu();
       self.disks = get_disks(&mut self.sys_disks);
-      self.media = get_media(&self.player);
-      self.comp = settings.vars().comp().to_string();
+      self.media = get_media(self.players.as_ref());
    }
 
    pub fn to_lua(&self, lua: &mlua::Lua) -> LuaResult<LuaTable> {
       let table = lua.create_table()?;
       table.set("user", &*self.user)?;
       table.set("host", &*self.host)?;
+
+      let os = lua.create_table()?;
+      os.set("name", &*self.os.0)?;
+      os.set("version", &*self.os.1)?;
+      table.set("os", os)?;
+
+      table.set("arch", &*self.arch)?;
       table.set("device", &*self.device)?;
-      table.set("bios", &*self.bios)?;
-      table.set("uptime", self.uptime)?;
-      table.set("os_n", &*self.os_n)?;
-      table.set("os_v", &*self.os_v)?;
+
+      let bios = lua.create_table()?;
+      bios.set("name", &*self.bios.0)?;
+      bios.set("version", &*self.bios.1)?;
+      table.set("bios", bios)?;
+
       table.set("kern", &*self.kern)?;
-      table.set("log_m", &*self.log_m)?;
-      table.set("desk_e", self.desk_e.clone())?;
+      table.set("uptime", self.uptime)?;
+      table.set("procs", self.procs)?;
+
+      let pkgs = lua.create_table()?;
+      for (i, pac) in self.pkgs.iter().enumerate() {
+         let pkg = lua.create_table()?;
+         pkg.set("name", &*pac.0)?;
+         pkg.set("count", pac.1)?;
+         pkgs.set(i + 1, pkg)?;
+      }
+      pkgs.set("total", self.pkgs_total)?;
+      table.set("pkgs", pkgs)?;
+
+      let shell = lua.create_table()?;
+      shell.set("name", &*self.shell.0)?;
+      shell.set("version", &*self.shell.1)?;
+      table.set("shell", shell)?;
+
+      table.set("resolution", &*self.resolution)?;
+
       table.set("win_m", &*self.win_m)?;
-      table.set("win_p", &*self.win_p)?;
-      table.set("comp", &*self.comp)?;
-      table.set("term", &*self.term)?;
-      table.set("shell", &*self.shell)?;
-      table.set("text_e", &*self.text_e)?;
-      table.set("cpu_n", &*self.cpu_n)?;
-      table.set("cpu_c", self.cpu_c)?;
-      table.set("cpu_u", self.cpu_u)?;
-      table.set("cpu_t", self.cpu_t)?;
+      table.set("desk_e", &*self.desk_e)?;
+
+      let term = lua.create_table()?;
+      term.set("name", &*self.term.0)?;
+      term.set("version", &*self.term.1)?;
+      table.set("term", term)?;
+
+      let cpu = lua.create_table()?;
+      cpu.set("name", &*self.cpu.name)?;
+      cpu.set("cores", self.cpu.cores)?;
+      cpu.set("real_cores", self.cpu.real_cores)?;
+      cpu.set("freq", self.cpu.freq)?;
+      cpu.set("usage", self.cpu.usage)?;
+      cpu.set("temp", self.cpu.temp)?;
+      table.set("cpu", cpu)?;
 
       let ram = lua.create_table()?;
-      ram.set("avail", self.ram.avail)?;
-      ram.set("total", self.ram.total)?;
+      ram.set("avail", self.cpu.ram.avail)?;
+      ram.set("total", self.cpu.ram.total)?;
       table.set("ram", ram)?;
 
-      table.set("gpu_n", &*self.gpu_n)?;
-      table.set("gpu_f", self.gpu_f)?;
-      table.set("gpu_t", self.gpu_t)?;
+      let swap = lua.create_table()?;
+      swap.set("avail", self.swap.avail)?;
+      swap.set("total", self.swap.total)?;
+      table.set("swap", swap)?;
+
+      let gpu = lua.create_table()?;
+      gpu.set("name", &*self.gpu.name)?;
+      gpu.set("cores", self.gpu.cores)?;
+      gpu.set("freq", self.gpu.freq)?;
+      gpu.set("usage", self.gpu.usage)?;
+      gpu.set("temp", self.gpu.temp)?;
+      table.set("gpu", gpu)?;
 
       let vram = lua.create_table()?;
-      vram.set("avail", self.vram.avail)?;
-      vram.set("total", self.vram.total)?;
+      vram.set("avail", self.gpu.ram.avail)?;
+      vram.set("total", self.gpu.ram.total)?;
       table.set("vram", vram)?;
 
       let disks = lua.create_table()?;
       for (i, d) in self.disks.iter().enumerate() {
          let disk = lua.create_table()?;
-         disk.set("mnt", &*d.mnt)?;
+         disk.set("mount", &*d.mnt)?;
          disk.set("name", &*d.name)?;
-         let mem = lua.create_table()?;
-         mem.set("avail", d.mem.avail)?;
-         mem.set("total", d.mem.total)?;
-         disk.set("mem", mem)?;
+         disk.set("avail", d.mem.avail)?;
+         disk.set("total", d.mem.total)?;
+         disk.set("format", &*d.fmt)?;
+         disk.set("removable", d.is_usb)?;
+         disk.set("kind", &*d.kind)?;
          disks.set(i + 1, disk)?;
       }
       table.set("disks", disks)?;
@@ -231,11 +305,11 @@ impl INFO {
       let media_list = lua.create_table()?;
       for (i, m) in self.media.iter().enumerate() {
          let media = lua.create_table()?;
-         media.set("name", &*m.name)?;
+         media.set("player", &*m.name)?;
          media.set("song", &*m.song)?;
          media.set("artist", &*m.artist)?;
          media.set("album", &*m.album)?;
-         media.set("art_url", &*m.art_url)?;
+         media.set("art", &*m.art_url)?;
          media.set("elapsed", m.elapsed.as_secs())?;
          media.set("length", m.length.as_secs())?;
          media.set("paused", m.paused)?;
@@ -246,156 +320,165 @@ impl INFO {
    }
 }
 
-const DEFAULT: &str = "unknown";
-const COMPOSITOR: &str = "picom";
-
-fn get_user_host_uptime(gen_read: &GeneralReadout) -> (String, String, u64) {
-   let user = get_env("USER", "user").to_lowercase();
-   let host = gen_read.hostname().unwrap_or("host".into()).to_lowercase();
-   let uptime = gen_read.uptime().unwrap_or(0) as u64;
-   (user, host, uptime)
+fn get_user_host(gen_read: &GeneralReadout) -> (String, String) {
+   //pub user: String, //bob
+   //pub host: String, //bobs_pc
+   let user = gen_read.username().unwrap_or("user".into());
+   let host = gen_read.hostname().unwrap_or("device".into());
+   (user, host)
 }
 
-fn get_dev_bios(prod_read: &ProductReadout) -> (String, String) {
-   let device = prod_read.product().unwrap_or(DEFAULT.into()).to_uppercase();
+fn get_os() -> (String, String) {
+   //pub os: (String, String),   //Linux Mint, 21.3
+   let os_n = System::name().unwrap_or(NOTFOUND.into());
+   let os_v = System::os_version().unwrap_or(NOTFOUND.into());
+   (os_n, os_v)
+}
+
+fn get_arch() -> String {
+   //pub arch: String,   //x86_64
+   System::cpu_arch()
+}
+
+fn get_device(prod_read: &ProductReadout) -> String {
+   //pub device: String,   //machine
+   prod_read.product().unwrap_or(NOTFOUND.into())
+}
+
+fn get_bios() -> String {
+   //pub bios: (String, String),   //bios type (UEFI, etc), F23 (5.13)
    let bios = if Path::new("/sys/firmware/efi").exists() {
       "UEFI"
    } else {
       "BIOS"
    }
    .to_string();
-   (device, bios)
+   bios
 }
 
-fn get_os_kern() -> (String, String, String) {
-   let mut os_n = System::name().unwrap_or(DEFAULT.into()).to_lowercase();
-   let os_v = System::os_version().unwrap_or(DEFAULT.into());
-   let kern = System::kernel_version().unwrap_or(DEFAULT.into());
-   if os_n.contains("linux") {
-      os_n = os_n.replace("linux", "").trim().to_string();
+fn get_kern() -> String {
+   //pub kern: String, //5.1.4-generic
+   System::kernel_version().unwrap_or(NOTFOUND.into())
+}
+
+fn get_uptime(gen_read: &GeneralReadout) -> u64 {
+   //pub uptime: u64,              //23034034 secs
+   gen_read.uptime().unwrap_or(0) as u64
+}
+
+fn get_pkgs(pkg_read: &PackageReadout) -> (Vec<(String, u32)>, u32) {
+   //pub pkgs: Vec<(String, u32)>, //300 (dpkg), 29 (flatpak)
+   //pub pkgs_total: u32,          //no. of packages
+   let pacman = pkg_read.count_pkgs();
+   let mut total = 0;
+   let mut pkgs = Vec::new();
+   for (pac, n) in pacman {
+      let n = n as u32;
+      let man = match pac {
+         PackageManager::Homebrew => "brew",
+         PackageManager::MacPorts => "port",
+         PackageManager::Pacman => "pacman",
+         PackageManager::Portage => "emerge",
+         PackageManager::Dpkg => "dpkg",
+         PackageManager::Opkg => "opkg",
+         PackageManager::Xbps => "xbps-install",
+         PackageManager::Pkgsrc => "pkgin",
+         PackageManager::Apk => "apk",
+         PackageManager::Eopkg => "eopkg",
+         PackageManager::Rpm => "rpm",
+         PackageManager::Cargo => "cargo",
+         PackageManager::Flatpak => "flatpak",
+         PackageManager::Snap => "snap",
+         PackageManager::Android => "pm",
+         PackageManager::Pkg => "pkg",
+         PackageManager::Scoop => "scoop",
+         PackageManager::Nix => "nix",
+         PackageManager::Winget => "winget",
+         PackageManager::Chocolatey => "choco",
+      };
+      pkgs.push((man.to_string(), n));
+      total += n;
    }
-   (os_n, os_v, kern)
+   (pkgs, total)
 }
 
-fn get_managers(gen_read: &GeneralReadout) -> (String, String, String, Option<String>) {
-   let log_path = "/etc/systemd/system/display-manager.service";
-   let log_m = fs::read_link(log_path.to_string())
-      .ok()
-      .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-      .map(|name| name.trim_end_matches(".service").to_string())
-      .unwrap_or_else(|| DEFAULT.into());
-   let win_m = gen_read
-      .window_manager()
-      .unwrap_or(DEFAULT.into())
-      .to_lowercase();
-   let win_p = gen_read.session().unwrap_or(DEFAULT.into()).to_lowercase();
-   let desk_e = match gen_read.desktop_environment() {
-      Ok(mut de) => {
-         de = de.to_lowercase();
-         match de != win_m {
-            true => Some(de),
-            _ => None,
-         }
-      }
-      Err(_) => None,
-   };
-   (log_m, win_m, win_p, desk_e)
-}
-
-fn get_tools(gen_read: &GeneralReadout) -> (String, String, String) {
-   let term = gen_read.terminal().unwrap_or(DEFAULT.into()).to_lowercase();
-   let term = (&term[0..term.len() - 1]).to_string();
-   let shell = gen_read
+fn get_shell(gen_read: &GeneralReadout) -> String {
+   //pub shell: (String, String), //fish 3.3.1
+   gen_read
       .shell(ShellFormat::Relative, ShellKind::Default)
-      .unwrap_or(DEFAULT.into())
-      .to_lowercase();
-   let text_e = get_env("EDITOR", "none").to_lowercase();
-   (term, shell, text_e)
+      .unwrap_or(NOTFOUND.into())
 }
 
-fn get_env(var: &str, default: &str) -> String {
-   std::env::var(var.to_string()).unwrap_or(default.into())
+fn get_term(gen_read: &GeneralReadout) -> String {
+   //pub term: (String, String), //kitty 0.21.2
+   gen_read.terminal().unwrap_or(NOTFOUND.into())
 }
 
-fn get_cpu(gen_read: &GeneralReadout) -> (String, u8) {
-   let raw = gen_read.cpu_model_name().unwrap_or(DEFAULT.into());
-   let mut s = raw.to_string();
-   for pat in ["(R)", "(TM)", "CPU", "Processor"] {
-      s = s.replace(pat, "");
-   }
-   for v in ["Intel", "AMD", "Apple"] {
-      s = s.replace(v, "");
-   }
-   if let Some(pos) = s.find('@') {
-      s = s[..pos].to_string();
-   }
-   let parts: Vec<&str> = s
-      .split_whitespace()
-      .filter(|w| {
-         let lw = w.to_lowercase();
-         !(lw.ends_with("-core") || lw == "core")
-      })
-      .collect();
-   let cpu_n = parts.join(" ").trim().to_string().to_lowercase();
-   let cpu_c = gen_read.cpu_cores().unwrap() as u8;
-   (cpu_n, cpu_c)
+fn get_wm(gen_read: &GeneralReadout) -> String {
+   //pub win_m: String,  //awesome
+   gen_read.window_manager().unwrap_or(NOTFOUND.into())
 }
 
-fn get_cpu_stats(gen_read: &GeneralReadout, sys: &System) -> (u8, f32, Mem) {
-   let cpu_u = gen_read.cpu_usage().unwrap_or(0) as u8;
-   let mut cpu_t: f32 = 0.0;
+fn get_de(gen_read: &GeneralReadout) -> String {
+   //pub desk_e: String, //cinnamon
+   gen_read.desktop_environment().unwrap_or(NOTFOUND.into())
+}
+
+fn get_resolution(gen_read: &GeneralReadout) -> String {
+   //pub resolution: String, 1920x1080
+   gen_read.resolution().unwrap_or(NOTFOUND.into())
+}
+
+fn get_cpu(gen_read: &GeneralReadout, sys: &mut System) -> CPU {
+   sys.refresh_cpu_all();
+   let cpu = &sys.cpus()[0];
+   let name = cpu.brand().to_string();
+   let freq = cpu.frequency();
+   let cores = gen_read.cpu_cores().unwrap_or(0) as u32;
+   let real_cores = gen_read.cpu_physical_cores().unwrap_or(0) as u32;
+   let usage = gen_read.cpu_usage().unwrap_or(0) as u32;
    let ram = Mem::from(sys.used_memory(), sys.total_memory());
-
-   let hwmon = "/sys/class/hwmon/";
-   if let Ok(entries) = fs::read_dir(hwmon.to_string()) {
-      for entry in entries.flatten() {
-         let path = entry.path();
-         if let Ok(name) = fs::read_to_string(path.join("name".to_string())) {
-            if name.contains("coretemp") || name.contains("k10temp") || name.contains("zenpower") {
-               if let Ok(val) = fs::read_to_string(path.join("temp1_input".to_string())) {
-                  if let Ok(milli_c) = val.trim().parse::<f32>() {
-                     cpu_t = milli_c / 1000.0;
-                     break;
-                  }
-               }
-            }
-         }
-      }
+   CPU {
+      name,
+      cores,
+      real_cores,
+      freq,
+      usage,
+      temp: 0.0,
+      ram,
    }
-   (cpu_u, cpu_t, ram)
 }
 
-fn get_gpu_stats() -> (String, f32, f32, Mem) {
+fn get_procs(sys: &mut System) -> u32 {
+   sys.refresh_processes(ProcessesToUpdate::All, true);
+   sys.processes().len() as u32
+}
+fn get_swap(sys: &System) -> Mem {
+   Mem::from(sys.free_swap(), sys.total_swap())
+}
+
+fn get_gpu() -> GPU {
    let nvml = Nvml::init().unwrap();
    let gpu = nvml.device_by_index(0).unwrap();
-   let gpu_f = gpu.clock_info(Clock::Graphics).unwrap_or(0) as f32;
-   let gpu_t = gpu.temperature(TemperatureSensor::Gpu).unwrap_or(0) as f32;
+   let name = gpu.name().unwrap_or(NOTFOUND.into());
+   let freq = gpu.clock_info(Clock::Graphics).unwrap_or(0) as u64;
+   let cores = gpu.num_cores().unwrap_or(0);
+   let usage = match gpu.utilization_rates() {
+      Ok(u) => u.gpu,
+      Err(_) => 0,
+   };
+   let temp = gpu.temperature(TemperatureSensor::Gpu).unwrap_or(0) as f32;
    let vram = gpu.memory_info().unwrap();
-   let vram = Mem::from(vram.used, vram.total);
-
-   let raw = gpu.name().unwrap_or(DEFAULT.into());
-   let mut s = raw.to_string();
-   for pat in [
-      "NVIDIA", "GeForce", "AMD", "Radeon", "Intel", "Graphics", "Series", "Laptop", "GPU", "(R)",
-      "(TM)",
-   ] {
-      s = s.replace(pat, "");
+   let ram = Mem::from(vram.used, vram.total);
+   GPU {
+      name,
+      cores,
+      real_cores: 0,
+      freq,
+      usage,
+      temp,
+      ram,
    }
-   let parts: Vec<&str> = s.split_whitespace().filter(|p| !p.is_empty()).collect();
-   let mut name: Vec<String> = Vec::new();
-   for part in parts {
-      if let Some(prev) = name.last_mut() {
-         if prev.chars().all(|c| c.is_ascii_digit())
-            && part.chars().all(|c| c.is_ascii_alphabetic())
-         {
-            prev.push_str(part);
-            continue;
-         }
-      }
-      name.push(part.to_string());
-   }
-   let gpu_n = name.join(" ").to_lowercase();
-   (gpu_n, gpu_f, gpu_t, vram)
 }
 
 fn get_disks(sys_disks: &mut Disks) -> Vec<Disk> {
@@ -413,79 +496,81 @@ fn get_disks(sys_disks: &mut Disks) -> Vec<Disk> {
             plz_skip = true;
          }
       }
+      if plz_skip {
+         continue;
+      }
+      let kind = match disk.kind() {
+         DiskKind::HDD => "HDD",
+         DiskKind::SSD => "SSD",
+         DiskKind::Unknown(_) => NOTFOUND,
+      }
+      .to_string();
       let name = if mnt_p == Path::new("/") {
          "root".to_string()
       } else {
          format!(
             "{}",
-            mnt_p.file_name().unwrap_or("unknown".as_ref()).display()
+            mnt_p.file_name().unwrap_or(NOTFOUND.as_ref()).display()
          )
       };
-      if plz_skip {
-         continue;
-      }
       disks.push(Disk {
          mnt,
          name,
          mem: Mem::from(disk.available_space(), disk.total_space()),
+         fmt: disk.file_system().to_string_lossy().to_string(),
+         is_usb: disk.is_removable(),
+         kind,
       });
    }
    disks
 }
 
-fn get_media(pf: &Option<PlayerFinder>) -> Vec<Media> {
-   let players = match pf {
-      Some(pf) => match pf.find_all() {
-         Ok(a) => Some(a),
-         Err(_) => None,
-      },
-      _ => None,
-   };
-   let mut medias = Vec::new();
-   match players {
-      Some(vp) => {
-         for player in vp {
-            let m = player.get_metadata();
-            match m {
-               Ok(m) => {
-                  let song = m.title().unwrap_or(DEFAULT).to_string();
-                  let artist = m
-                     .artists()
-                     .and_then(|a| {
-                        if a.is_empty() {
-                           None
-                        } else {
-                           Some(a.join(", "))
-                        }
-                     })
-                     .unwrap_or(DEFAULT.into());
-                  let name = player.identity().to_lowercase();
-                  let album = m.album_name().unwrap_or(DEFAULT).to_string();
-                  let art_url = m.art_url().unwrap_or(DEFAULT).to_string();
-                  let length = m.length().unwrap_or(Duration::from_micros(0));
-                  let elapsed = player.get_position().unwrap_or(Duration::from_micros(0));
-                  let paused = player
-                     .get_playback_status()
-                     .map(|s| s == mpris::PlaybackStatus::Paused)
-                     .unwrap_or(true);
-                  let media = Media {
-                     player,
-                     name,
-                     song,
-                     artist,
-                     album,
-                     art_url,
-                     elapsed,
-                     length,
-                     paused,
-                  };
-                  medias.push(media);
-               }
-               _ => {}
-            }
-         }
-      }
-      _ => {}
-   }
-   medias
+fn get_media(pf: Option<&PlayerFinder>) -> Vec<Media> {
+   let players = pf
+      .as_ref()
+      .and_then(|pf| pf.find_all().ok())
+      .unwrap_or_default();
+
+   players
+      .into_iter()
+      .filter_map(|player| {
+         let m = player.get_metadata().ok()?;
+         let name = player.identity().to_lowercase();
+         let song = m.title().unwrap_or(NOTFOUND).to_string();
+         let artist = m
+            .artists()
+            .filter(|a| !a.is_empty())
+            .map(|a| a.join(", "))
+            .unwrap_or_else(|| NOTFOUND.into());
+
+         let album = m.album_name().unwrap_or(NOTFOUND).to_string();
+         let art_url = m.art_url().unwrap_or(NOTFOUND).to_string();
+         let length = m.length().unwrap_or(Duration::from_micros(0));
+         let elapsed = player.get_position().unwrap_or(Duration::from_micros(0));
+         let paused = player
+            .get_playback_status()
+            .map(|s| s == mpris::PlaybackStatus::Paused)
+            .unwrap_or(true);
+
+         Some(Media {
+            name,
+            song,
+            artist,
+            album,
+            art_url,
+            elapsed,
+            length,
+            paused,
+         })
+      })
+      .collect()
 }
+
+//fetch vars
+//pub procs: u32,               //no. of processes
+//pub text_e: (String, String), //nvim 0.1.0
+//boot_m: String                //grub
+//pub init: String,             //systemd
+//pub log_m: String,            //lightdm
+//pub win_p: String,            //X11 etc
+//pub font: (String, u32),      //font name, size

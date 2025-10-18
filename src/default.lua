@@ -65,53 +65,107 @@ function tick()
         line(span("User: ", "pastel1"), span(FETCH.user, "pastel2")),
         line(span("Host: ", "pastel3"), span(FETCH.host, "pastel4")),
         line(span("Device: ", "pastel5"), span(FETCH.device, "pastel6")),
-        line(span("BIOS: ", "pastel7"), span(FETCH.bios, "pastel8")),
+        line(span("BIOS: ", "pastel7"), span(FETCH.bios.name .. " " .. FETCH.bios.version, "pastel8")),
         line(span("Uptime: ", "pastel9"), span(FETCH.uptime, "pastel10")),
-        line(span("OS: ", "pastel1"), span(FETCH.os_n .. " " .. FETCH.os_v, "pastel11")),
-        line(span("Kernel: ", "pastel2"), span(FETCH.kern, "pastel12")),
-        line(span("Log: ", "pastel3"), span(FETCH.log_m, "pastel4")),
+        line(span("OS: ", "pastel1"), span(FETCH.os.name .. " " .. FETCH.os.version, "pastel11")),
+        line(span("Arch: ", "pastel2"), span(FETCH.arch, "pastel12")),
+        line(span("Kernel: ", "pastel3"), span(FETCH.kern, "pastel4")),
         line(span("Desktop Env: ", "pastel5"), span(FETCH.desk_e or "<none>", "pastel6")),
-        line(span("Window Manager: ", "pastel7"), span(FETCH.win_m, "pastel8")),
-        line(span("Compositor: ", "pastel9"), span(FETCH.comp, "pastel10")),
-        line(span("Terminal: ", "pastel1"), span(FETCH.term, "pastel2")),
-        line(span("Shell: ", "pastel3"), span(FETCH.shell, "pastel4")),
-        line(span("Text Editor: ", "pastel5"), span(FETCH.text_e, "pastel6")),
-        line(span("CPU: ", "pastel7"), span(FETCH.cpu_n .. " (" .. FETCH.cpu_c .. " cores)", "pastel8")),
-        line(span("CPU Usage: ", "pastel9"), span(FETCH.cpu_u .. "%", "pastel10")),
-        line(span("CPU Temp: ", "pastel1"), span(FETCH.cpu_t .. "°C", "pastel2")),
-        line(span("RAM: ", "pastel3"), span(FETCH.ram.avail .. "/" .. FETCH.ram.total, "pastel4")),
-        line(span("GPU: ", "pastel5"), span(FETCH.gpu_n, "pastel6")),
-        line(span("GPU Freq: ", "pastel7"), span(FETCH.gpu_f .. "GHz", "pastel8")),
-        line(span("GPU Temp: ", "pastel9"), span(FETCH.gpu_t .. "°C", "pastel10")),
-        line(span("VRAM: ", "pastel1"), span(FETCH.vram.avail .. "/" .. FETCH.vram.total, "pastel2")),
+        line(span("Window Manager: ", "pastel7"), span(FETCH.win_m or "<none>", "pastel8")),
+        line(span("Terminal: ", "pastel9"), span(FETCH.term.name .. " " .. FETCH.term.version, "pastel10")),
+        line(span("Shell: ", "pastel1"), span(FETCH.shell.name .. " " .. FETCH.shell.version, "pastel2")),
+        line(span("Resolution: ", "pastel3"), span(FETCH.resolution, "pastel4")),
+        line(span("Processes: ", "pastel5"), span(FETCH.procs, "pastel6")),
+        line(span("Packages (total): ", "pastel7"), span(FETCH.pkgs.total, "pastel8")),
     }
 
-    -- disks
-    for i = 1, #FETCH.disks do
-        local d = FETCH.disks[i]
-        table.insert(
-                FETCH_LINES,
-                line(
-                        span("Disk" .. i .. ": ", "pastel1"),
-                        span(d.name .. " @ " .. d.mnt .. " total " .. d.mem.total .. " free " .. d.mem.avail, "pastel2")
+    -- Loop: individual package managers
+    if FETCH.pkgs then
+        for i, pkg in ipairs(FETCH.pkgs) do
+            if pkg.name and pkg.count then
+                table.insert(FETCH_LINES,
+                        line(span("  " .. pkg.name .. ": ", "pastel9"), span(pkg.count, "pastel10"))
                 )
-        )
+            end
+        end
     end
 
-    -- media
-    if FETCH.media and #FETCH.media > 0 then
-        for i = 1, #FETCH.media do
-            local m = FETCH.media[i]
-            local status = m.paused and "paused" or "playing"
-            table.insert(
-                    FETCH_LINES,
+    -- CPU
+    table.insert(FETCH_LINES, line(span("CPU: ", "pastel1"),
+            span(FETCH.cpu.name .. " (" .. FETCH.cpu.cores .. " cores)" .. " (" .. FETCH.cpu.real_cores .. " hardware cores)", "pastel2")))
+    table.insert(FETCH_LINES, line(span("CPU Freq: ", "pastel3"), span(FETCH.cpu.freq .. "GHz", "pastel4")))
+    table.insert(FETCH_LINES, line(span("CPU Usage: ", "pastel5"), span(FETCH.cpu.usage .. "%", "pastel6")))
+    table.insert(FETCH_LINES, line(span("CPU Temp: ", "pastel7"), span(FETCH.cpu.temp .. "°C", "pastel8")))
+    table.insert(FETCH_LINES, line(span("RAM: ", "pastel9"),
+            span(FETCH.ram.avail .. "/" .. FETCH.ram.total, "pastel10")))
+    table.insert(FETCH_LINES, line(span("swap: ", "pastel9"),
+            span(FETCH.swap.avail .. "/" .. FETCH.swap.total, "pastel10")))
+
+    -- GPU
+    table.insert(FETCH_LINES, line(span("GPU: ", "pastel1"), span(FETCH.gpu.name, "pastel2"),
+            span(FETCH.cpu.name .. " (" .. FETCH.gpu.cores .. " cores)", "pastel2")))
+    table.insert(FETCH_LINES, line(span("GPU Freq: ", "pastel3"), span(FETCH.gpu.freq .. "GHz", "pastel4")))
+    table.insert(FETCH_LINES, line(span("GPU Usage: ", "pastel5"), span(FETCH.gpu.usage .. "%", "pastel6")))
+    table.insert(FETCH_LINES, line(span("GPU Temp: ", "pastel5"), span(FETCH.gpu.temp .. "°C", "pastel6")))
+    table.insert(FETCH_LINES, line(span("VRAM: ", "pastel7"),
+            span(FETCH.vram.avail .. "/" .. FETCH.vram.total, "pastel8")))
+
+    -- Loop: Disks
+    if FETCH.disks then
+        table.insert(FETCH_LINES, line(span("Disks: ", "pastel9"), span("", "pastel10")))
+        for i, disk in ipairs(FETCH.disks) do
+            local removable = disk.removable and " (removable)" or ""
+            local kind = disk.kind and ("[" .. disk.kind .. "] ") or ""
+            local fmt = disk.format and ("<" .. disk.format .. "> ") or ""
+            table.insert(FETCH_LINES,
                     line(
-                            span("Media: ", "pastel3"),
-                            span(m.artist .. " - " .. m.song, "pastel4"),
-                            span(" [" .. status .. "]", "pastel5"),
-                            span(" " .. m.name, "pastel6")
+                            span("  " .. (disk.name or "disk") .. ": ", "pastel1"),
+                            span(kind .. fmt .. disk.avail .. "/" .. disk.total .. removable, "pastel2")
                     )
             )
+        end
+    end
+
+    -- Loop: Media players
+    if FETCH.media then
+        table.insert(FETCH_LINES, line(span("Media Players: ", "pastel3"), span("", "pastel4")))
+        for i, m in ipairs(FETCH.media) do
+            local status = m.paused and " (paused)" or " (playing)"
+            local elapsed = string.format("%ds / %ds", m.elapsed or 0, m.length or 0)
+
+            table.insert(FETCH_LINES,
+                    line(span("  " .. (m.player or "unknown"), "pastel5"), span(status, "pastel6"))
+            )
+
+            if m.song and m.song ~= "" then
+                table.insert(FETCH_LINES,
+                        line(span("    Song: ", "pastel7"), span(m.song, "pastel8"))
+                )
+            end
+
+            if m.artist and m.artist ~= "" then
+                table.insert(FETCH_LINES,
+                        line(span("    Artist: ", "pastel9"), span(m.artist, "pastel10"))
+                )
+            end
+
+            if m.album and m.album ~= "" then
+                table.insert(FETCH_LINES,
+                        line(span("    Album: ", "pastel1"), span(m.album, "pastel2"))
+                )
+            end
+
+            if m.art and m.art ~= "" and m.art ~= DEFAULT then
+                table.insert(FETCH_LINES,
+                        line(span("    Art URL: ", "pastel3"), span(m.art, "pastel4"))
+                )
+            end
+
+            table.insert(FETCH_LINES,
+                    line(span("    Progress: ", "pastel5"), span(elapsed, "pastel6"))
+            )
+
+            table.insert(FETCH_LINES, line(span("", "pastel5"), span("", "pastel6"))) -- spacer line
         end
     end
 end
