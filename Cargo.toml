@@ -1,27 +1,36 @@
 [package]
 name = "loopfetch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+rust-version = "1.88"
 authors = ["Kono"]
-description = "kono's custom fetch cli."
+description = "A live, Lua-scriptable system fetch for the terminal."
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/Kono-o/loopfetch"
-keywords = ["tui", 'fetch', 'system-info', 'cli']
-categories = ["command-line-utilities"]
 homepage = "https://github.com/Kono-o/loopfetch"
-documentation = "https://docs.rs/loopfetch"
+keywords = ["tui", "fetch", "system-info", "cli", "neofetch"]
+categories = ["command-line-utilities"]
+
 [dependencies]
-katatui = { path = "../../dev/glass/katatui" }
-# use this instead when compiling from github
-# katatui = { git = "https://github.com/Kono-o/katatui.git" }
-# or just crates io link: https://crates.io/crates/katatui
-libmacchina = "8.1.0"
-sysinfo = "0.37.0"
-nvml-wrapper = "0.11.0"
-mpris = "2.0.1"
+katatui = { git = "https://github.com/Kono-o/katatui", features = ["lua"] }
+kolor = { git = "https://github.com/Kono-o/kolor" }
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+mpris = "2.1.0"
+nvml-wrapper = "0.13.0"
+rustix = { version = "1.1.6", features = ["fs", "process", "system"] }
+unicode-width = "0.2.3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [profile.release]
-strip = true
-opt-level = "z"
 lto = true
+codegen-units = 1
+strip = true
