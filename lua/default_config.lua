@@ -40,7 +40,7 @@ layout = {
    align = "center",         -- where the whole thing sits: left | center | right
    valign = "center",        -- top | center | bottom
    cross = "center",         -- how panels line up with each other
-   margin = 2,
+   margin = 1,
    reverse = false,          -- reverse the panel order
 }
 
@@ -59,19 +59,22 @@ theme = "catppuccin"
 
 -- Change a theme color or add your own; usable anywhere a color goes ("{brand}x{/}").
 colors = {
-   -- purple = "#c4a7e7",
+   -- cyan = "#7fe0d0",
    -- brand = "#ff8800",
 }
 
 -- Named styles, usable in markup ("{title}...{/}") and anywhere a style goes. A style is a
 -- color or { fg, bg, bold, italic, underline, dim, reverse, strike, style = "base" }.
 -- Built-ins: title key value dim accent good warn bad border button button_hover link
--- tooltip tooltip_border.
+-- tooltip tooltip_border. This config keeps to the cool end of the theme.
 styles = {
-   sep = "surface",
+   title = { fg = "cyan", bold = true },
+   key = { fg = "cyan", bold = true },
+   accent = "cyan",
+   button = { fg = "fg", bg = "surface" },
+   button_hover = { fg = "bg", bg = "cyan", bold = true },
+   tooltip_border = "cyan",
 }
-
-local palette = { "red", "orange", "yellow", "green", "cyan", "blue", "purple" }
 
 -- Seconds between refreshes, per module (false = fetch once). Defaults are sensible.
 refresh = {
@@ -88,113 +91,176 @@ notifications = { enabled = true, duration = 3 }
 
 ---------------------------------------------------------------- panels
 
+-- One box, centered on the screen: its border and row keys fade down this gradient, and
+-- usage shows as text that fills up like a bar.
+local GRADIENT = { "green", "cyan", "blue" }
+local WIDTH = 46 -- the info column, in cells
 local logos = lf.logo_names()
 
--- A usage bar with its number, colored green → yellow → red by value, and optionally a
--- sparkline of recent readings (`history` = a fetch.history path).
-local function meter(pct, history)
-   if pct == nil then return nil end
+-- Row `i` of `n`'s color along the gradient.
+local function shade(i, n)
+   return konfig.color.sample(lf.colors(GRADIENT), (i - 1) / math.max(1, n - 1))
+end
+
+local function lower(s) return s and s ~= "" and string.lower(s) or nil end
+
+-- "1d 03h 21m 10s", ticking between uptime reads.
+local function uptime()
+   local s = fetch.uptime.seconds
+   if not s then return nil end
+   s = math.floor(s + (fetch.age("uptime") or 0))
+   local hms = string.format("%02dh %02dm %02ds", s % 86400 // 3600, s % 3600 // 60, s % 60)
+   return s >= 86400 and (s // 86400 .. "d " .. hms) or hms
+end
+
+-- "[4.3 GiB / 7.7 GiB] (55%)": the text fills with color as usage grows.
+local function usage(t, lo, hi, opts)
+   if type(t) ~= "table" or not t.total or t.total == 0 then return nil end
+   local pct = t.percent or t.used / t.total * 100
+   local o = { lo = lo, hi = hi }
+   for k, v in pairs(opts or {}) do o[k] = v end
    return lf.line(
-      lf.bar(pct / 100, 14, { colors = { "green", "yellow", "red" }, color_by_value = true }),
-      lf.f(" ${p|percent|lpad:4}", { p = pct }),
-      history and " " or nil,
-      history and lf.spark(fetch.history(history, 12), 12, { min = 0, max = 100, colors = { "green", "yellow", "red" } })
+      lf.textbar(lf.f("[${u|bytes} / ${t|bytes}]", { u = t.used, t = t.total }), pct / 100, o),
+      " ",
+      lf.m(lf.f("(${p|percent|heat:" .. lo .. ":" .. hi .. "})", { p = pct }))
    )
 end
 
 -- Hover the cpu row: per-core usage and a minute of history.
 local function cpu_tooltip()
    local lines = { "{title}cpu{/} {dim}last minute{/}" }
-   for _, l in ipairs(lf.graph(fetch.history("cpu.usage", 60), 30, 3, { min = 0, max = 100, colors = { "green", "yellow", "red" } })) do
+   for _, l in ipairs(lf.graph(fetch.history("cpu.usage", 60), 30, 3, { min = 0, max = 100, colors = GRADIENT })) do
       lines[#lines + 1] = l
    end
    for i, u in ipairs(fetch.cpu.per_core or {}) do
-      lines[#lines + 1] = lf.line(lf.f("{key}${i|lpad:2}{/} ", { i = i }), lf.bar(u / 100, 20, { colors = { "green", "red" }, color_by_value = true }), lf.f(" ${u|percent|lpad:4}", { u = u }))
+      lines[#lines + 1] = lf.line(lf.f("{key}${i|lpad:2}{/} ", { i = i }), lf.textbar(lf.f("${u|percent|lpad:4}", { u = u }) .. string.rep(" ", 16), u / 100))
    end
    return lines
 end
 
--- "key      value", or nothing when the value is missing.
-local function row(key, value)
-   if value == nil or value == "" then return nil end
-   return lf.line(lf.f("{key}${k|pad:10}{/}", { k = key }), value)
-end
-
--- Now playing, with clickable controls and a click-to-seek bar.
-local function media_rows(m)
-   if not m.available or m.title == "" then return {} end
-   local controls = lf.line(
-      string.rep(" ", 10),
-      lf.button("⏮", mpris.previous), " ",
-      lf.button(m.playing and "⏸" or "▶", mpris.play_pause), " ",
-      lf.button("⏭", mpris.next)
-   )
-   local seek = m.length > 0 and lf.line(
-      string.rep(" ", 10),
-      lf.bar(m.progress, 14, {
-         colors = palette,
-         hover = { bg = "surface" },
-         -- e.fx is where along the bar you clicked (0..1), so you can click or drag to seek;
-         -- scrolling seeks by 5 s.
-         on_click = function(e) mpris.set_position(e.fx * m.length) end,
-         on_scroll = function(e) mpris.seek(5 * e.delta) end,
-      }),
-      lf.f(" {dim}${p} / ${l}{/}", { p = m.position_text, l = m.length_text })
-   ) or nil
+-- Now playing: scrolling title, a seek bar you can click, drag or scroll, and controls.
+local function media(color)
+   local m = fetch.media
+   if not m.available or m.title == "" then
+      return { { text = "♪ ", fg = color, bold = true }, { text = "nothing playing", style = "dim" } }
+   end
+   local about = lf.join({ m.artist, m.title }, " — ") .. (m.album ~= "" and (" [" .. m.album .. "]") or "")
+   local seek = m.length > 0 and lf.textbar(lf.f(" ${p} / ${l} ", { p = m.position_text, l = m.length_text }), m.progress, {
+      color = color,
+      on_click = function(e) mpris.set_position(e.fx * m.length) end,
+      on_scroll = function(e) mpris.seek(5 * e.delta) end,
+      tooltip = "click or drag to seek · scroll ±5 s",
+   }) or nil
    return {
-      row("media", lf.f("{accent}${icon}{/} ${t|trunc:34}", {
-         icon = m.playing and "▶" or "⏸",
-         t = lf.join({ m.artist, m.title }, " – "),
-      })),
-      seek,
-      controls,
+      lf.line({ text = "♪ ", fg = color, bold = true }, lf.marquee(string.lower(about), WIDTH - 2, { style = "value" })),
+      lf.line(
+         "  ",
+         lf.button("⏮", mpris.previous), " ",
+         lf.button(m.playing and "⏸" or "▶", mpris.play_pause), " ",
+         lf.button("⏭", mpris.next), "  ",
+         seek
+      ),
    }
 end
 
 -- Called `tps` times a second. Returns panels: lists of lines, logos, groups
--- (lf.row/lf.column) or canvases. Any panel takes box options: border, title, padding,
--- margin, width/height (cells or "50%"), align, style, wrap, overflow = "ellipsis", and
--- mouse handlers (on_click, on_scroll, hover, tooltip). Misspelled keys are reported.
+-- (lf.row/lf.column) or canvases. Any panel takes box options: border, border_gradient,
+-- title, padding, margin, width/height (cells or "50%"), align, style, wrap,
+-- overflow = "ellipsis", and mouse handlers (on_click, on_scroll, hover, tooltip).
+-- Misspelled keys are reported.
 function panels(ctx)
    local f = fetch
-   local info = {
-      -- {gradient:...} colors each character along the gradient.
-      lf.f("{gradient:red:purple:blue b}${user.name}{/}{dim}@{/}{gradient:blue:green b}${host.name}{/}"),
-      lf.sep(28, "─", "sep"),
-      row("os", lf.f("${os.pretty}")),
-      row("host", lf.f("${machine.model}")),
-      row("kernel", lf.f("${kernel.release}")),
-      row("uptime", lf.f("${uptime.text}")),
-      row("packages", lf.span(lf.f("${packages.text|trunc:40}"), { tooltip = f.packages.text })),
-      row("shell", lf.versioned(f.shell)),
-      row("terminal", lf.versioned(f.terminal)),
-      row("desktop", f.desktop.de and lf.f("${de} {dim}(${wm}){/}", f.desktop) or f.desktop.wm),
-      row("display", lf.f("${display.text}")),
-      row("cpu", lf.m(lf.f("${cpu.name} {dim}·{/} ${cpu.temp|temp|heat:65:85}"), { tooltip = cpu_tooltip })),
-      row("", meter(f.cpu.usage, "cpu.usage")),
-      row("gpu", lf.f("${gpu.name}")),
-      row("", meter(f.gpu.usage)),
-      row("memory", lf.span(lf.usage(f.memory), {
-         tooltip = f.swap.total and f.swap.total > 0 and lf.f("{key}swap{/} ${u}", { u = lf.usage(f.swap) }) or nil,
-      })),
-      row("", meter(f.memory.percent, "memory.percent")),
-      row("disk", lf.usage(f.disks)),
-      row("", meter(f.disks.percent)),
-      row("network", f.network.ip and lf.f("${ip}  {good}↓${rx|rate}{/}  {warn}↑${tx|rate}{/}",
-         { ip = f.network.ip, rx = f.network.rx_rate, tx = f.network.tx_rate })),
-      row("battery", f.battery.present and lf.f("${percent|percent|heat:40:20} ${status}", f.battery) or nil),
-   }
-   for _, line in ipairs(media_rows(f.media)) do info[#info + 1] = line end
-   info[#info + 1] = ""
-   -- Click the swatches to try the next theme.
-   local themes = lf.themes()
-   local swatches = lf.palette({ colors = palette, char = "▅▅▅" })
-   swatches.on_click = function()
-      state.theme = (state.theme or 1) % #themes + 1
-      lf.set("theme", themes[state.theme])
+   local spin = lf.spinner()
+
+   -- Each row is a function of its color, added only when there's something to show.
+   local rows = {}
+   local function add(build) rows[#rows + 1] = build end
+   -- "key value ~ key value", keys in the row's color.
+   local function pairs_row(items)
+      local any = false
+      for _, kv in ipairs(items) do if kv[2] ~= nil and kv[2] ~= "" then any = true end end
+      if not any then return end
+      add(function(color)
+         local line = {}
+         for _, kv in ipairs(items) do
+            if kv[2] ~= nil and kv[2] ~= "" then
+               if #line > 0 then line[#line + 1] = { text = " ~ ", fg = color } end
+               line[#line + 1] = { text = kv[1] .. " ", fg = color, bold = true }
+               line[#line + 1] = { text = tostring(kv[2]), style = "value", bold = #line == 1 }
+            end
+         end
+         return line
+      end)
    end
-   swatches.tooltip = lf.f("theme {accent}${t}{/} {dim}· click for the next{/}", { t = lf.get("theme") })
-   info[#info + 1] = swatches
+   local function bar_row(value)
+      if value then add(function(color) return lf.line({ text = " > ", fg = color, bold = true }, value) end) end
+   end
+
+   local d = f.desktop
+   local board = f.machine.model and (f.machine.model .. (f.machine.bios and f.machine.bios.firmware and (" (" .. f.machine.bios.firmware .. ")") or ""))
+   pairs_row({ { "os", lower(f.os.pretty) }, { "kr", f.kernel.release and f.kernel.release:gsub("%-%a+$", "") } })
+   pairs_row({ { "lm", lower(d.display_manager) }, { "mb", lower(board) } })
+   if d.de then
+      pairs_row({ { "de", lower(d.de) }, { "wm", lower(d.wm) } })
+   else
+      pairs_row({ { "wm", lower(d.wm) }, { "cm", d.compositor and (lower(d.compositor) .. (d.session and (" (" .. d.session .. ")") or "")) } })
+   end
+   pairs_row({ { "tm", lower(f.terminal.name) }, { "sh", lower(lf.versioned(f.shell)) }, { "pk", f.packages.total } })
+
+   local cpu = f.cpu
+   if cpu.name then
+      add(function(color)
+         return {
+            { text = "cpu ", fg = color, bold = true },
+            { text = lf.f("${n|lower} (${c}) ", { n = cpu.name, c = cpu.cores }), style = "value", bold = true },
+            { text = spin, fg = color },
+            cpu.temp and lf.m(lf.f(" (${t|temp|heat:70:85})", { t = cpu.temp })) or nil,
+            tooltip = cpu_tooltip,
+         }
+      end)
+   end
+   bar_row(usage(f.memory, 50, 80))
+
+   local gpu = f.gpu
+   if gpu.name then
+      local name = gpu.name:gsub("^NVIDIA ", ""):gsub("^AMD ", ""):gsub("^Intel ", "")
+      add(function(color)
+         return {
+            { text = "gpu ", fg = color, bold = true },
+            { text = string.lower(name) .. (gpu.freq and lf.f(" (${f|freq})", { f = gpu.freq }) or "") .. " ", style = "value", bold = true },
+            { text = spin, fg = color },
+            gpu.temp and lf.m(lf.f(" (${t|temp|heat:80:90})", { t = gpu.temp })) or nil,
+         }
+      end)
+      bar_row(usage(gpu.vram, 50, 80))
+   end
+   if f.disks.total then
+      add(function(color) return lf.line({ text = "dk  ", fg = color, bold = true }, usage(f.disks, 60, 85)) end)
+   end
+   local net = f.network
+   if net.ip then
+      add(function(color)
+         return lf.line({ text = "net ", fg = color, bold = true }, { text = net.ip, style = "value" },
+            lf.m(lf.f("  {good}↓${rx|rate}{/}  {warn}↑${tx|rate}{/}", { rx = net.rx_rate, tx = net.tx_rate })))
+      end)
+   end
+   if f.battery.present then
+      pairs_row({ { "bt", lf.f("${percent|percent} ${status|lower}", f.battery) } })
+   end
+   -- Recent cpu usage as a gradient area chart (once there's some history).
+   local history = f.history("cpu.usage", WIDTH * 2)
+   if #history > 1 then
+      add(function() return "" end)
+      for _, l in ipairs(lf.graph(history, WIDTH, 3, { min = 0, max = 100, colors = GRADIENT })) do
+         add(function() return l end)
+      end
+   end
+   add(function() return "" end)
+   add(function(color) return media(color)[1] end)
+   if f.media.available and f.media.title ~= "" then add(function(color) return media(color)[2] end) end
+
+   local info = {}
+   for i, build in ipairs(rows) do info[#info + 1] = build(shade(i, #rows)) end
 
    -- Click the logo to cycle through the built-in logos (state survives reloads).
    local logo = lf.logo({
@@ -203,9 +269,28 @@ function panels(ctx)
          state.i = ((state.i or 0) % #logos) + 1
          state.logo = logos[state.i]
       end,
+      tooltip = "click for the next logo",
    })
 
-   return { logo, info }
+   return {
+      {
+         border = true,
+         border_gradient = GRADIENT,
+         title = lf.segments({
+            { lower(f.user.name), "fg" },
+            { lower(f.host.name), "cyan" },
+            { uptime(), "blue" },
+         }),
+         padding = { 1, 2 },
+         direction = "horizontal",
+         gap = 4,
+         cross = "center",
+         children = {
+            { width = WIDTH, overflow = "ellipsis", lines = info },
+            logo,
+         },
+      },
+   }
 end
 
 -- Optional hooks:
@@ -230,6 +315,8 @@ end
 --             heat:lo:hi style:name
 -- color       color(name) colors(list) theme(name?) themes() heat(n, lo, hi)
 -- charts      spark(values, width, opts) graph(values, width, height, opts)
+-- effects     textbar(text, fraction, opts) segments(list, opts) marquee(text, w, opts)
+--             spinner(frames, speed)
 -- widgets     kv(key, value, opts) kvs(rows, opts) bar(fraction, width, opts)
 --             gradient(text, colors, shift) rainbow(text) palette(opts) sep(w, ch, style)
 --             columns(rows, opts) button(label, on_click, opts) link(label, fn) toggle(key)

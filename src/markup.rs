@@ -90,24 +90,31 @@ fn effect_colors(e: &Effect, n: usize, time: f64) -> Vec<Color> {
             HSV::new(hue, 0.55, 1.0).to_rgba().to_color()
          })
          .collect(),
-      Effect::Gradient(colors) => {
-         let stops: Vec<kolor::RGBA> = colors.iter().filter_map(|c| rgb(*c)).collect();
-         if stops.len() != colors.len() || stops.is_empty() {
-            return vec![colors[0]; n];
-         }
-         let g = Gradient::from_colors(&stops).with_color_space(GradientColorSpace::Oklab);
-         (0..n)
-            .map(|i| {
-               let t = if n > 1 {
-                  i as f32 / (n - 1) as f32
-               } else {
-                  0.0
-               };
-               g.sample(t).to_color()
-            })
-            .collect()
-      }
+      Effect::Gradient(colors) => spread(colors, n),
    }
+}
+
+/// `n` colors evenly along a gradient through `colors` (in Oklab). Non-RGB stops (named
+/// terminal colors) can't be blended, so the first one is used throughout.
+pub fn spread(colors: &[Color], n: usize) -> Vec<Color> {
+   let Some(first) = colors.first() else {
+      return Vec::new();
+   };
+   let stops: Vec<kolor::RGBA> = colors.iter().filter_map(|c| rgb(*c)).collect();
+   if stops.len() != colors.len() || stops.len() < 2 {
+      return vec![*first; n];
+   }
+   let g = Gradient::from_colors(&stops).with_color_space(GradientColorSpace::Oklab);
+   (0..n)
+      .map(|i| {
+         let t = if n > 1 {
+            i as f32 / (n - 1) as f32
+         } else {
+            0.0
+         };
+         g.sample(t).to_color()
+      })
+      .collect()
 }
 
 struct Open {

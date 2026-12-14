@@ -167,6 +167,8 @@ pub enum Justify {
 pub struct Frame {
    pub border: Option<BorderType>,
    pub border_style: Style,
+   /// Border colors from top to bottom (`border_gradient = { "green", "blue" }`).
+   pub border_gradient: Vec<Color>,
    pub title: Option<Line<'static>>,
    pub padding: [u16; 4],
    pub margin: [u16; 4],
@@ -281,6 +283,7 @@ const NODE_KEYS: &[&str] = &[
    "anchor",
    "bold",
    "border",
+   "border_gradient",
    "border_style",
    "canvas",
    "children",
@@ -685,6 +688,25 @@ impl Build {
             LuaValue::Nil => self.styles.get("border").unwrap_or_default(),
             v => self.style_value(v)?,
          },
+         border_gradient: match get(t, "border_gradient") {
+            LuaValue::Nil => Vec::new(),
+            LuaValue::Table(list) => sequence(&list)
+               .iter()
+               .map(|c| {
+                  let name = lua_str(c).unwrap_or_default();
+                  self
+                     .styles
+                     .color(&name)
+                     .ok_or_else(|| format!("border_gradient: bad color {name:?}"))
+               })
+               .collect::<R<_>>()?,
+            other => {
+               return Err(format!(
+                  "border_gradient: expected a list of colors, got {}",
+                  other.type_name()
+               ));
+            }
+         },
          title,
          padding: self.edges(t, "padding")?,
          margin: self.edges(t, "margin")?,
@@ -1068,6 +1090,30 @@ pub fn expand(path: &str, config_dir: Option<&Path>) -> PathBuf {
    }
 }
 
+/// Recolor the line-drawing cells around `area` row by row along `colors`; the title text
+/// keeps its own style.
+fn gradient_border(area: Rect, colors: &[Color], buf: &mut Buffer) {
+   let rows = markup::spread(colors, area.height as usize);
+   for (dy, color) in rows.into_iter().enumerate() {
+      let y = area.y + dy as u16;
+      let edge = dy == 0 || dy + 1 == area.height as usize;
+      for x in area.left()..area.right() {
+         if !edge && x != area.left() && x + 1 != area.right() {
+            continue;
+         }
+         let cell = &mut buf[(x, y)];
+         if cell
+            .symbol()
+            .chars()
+            .next()
+            .is_some_and(|c| ('\u{2500}'..='\u{257f}').contains(&c))
+         {
+            cell.set_fg(color);
+         }
+      }
+   }
+}
+
 /// Split (wrap) or cut (ellipsis) a row to `width` cells, keeping its handlers and styles.
 /// Wrapping breaks after the last space that fits, or mid-word when a word is too long.
 fn fit_row(row: Row, width: usize, wrap: bool, ellipsis: Option<&str>) -> Vec<Row> {
@@ -1288,6 +1334,9 @@ impl Node {
          }
          inner = block.inner(area);
          block.render(area, buf);
+         if !f.border_gradient.is_empty() {
+            gradient_border(area, &f.border_gradient, buf);
+         }
       }
       inner = shrink(inner, f.padding);
       if !inner.is_empty() {
@@ -1671,6 +1720,32 @@ pub mod tests {
             r#"return { { _mine = 1, lines = { { "x", _data = {} } } } }"#
          )
          .is_ok()
+      );
+   }
+
+   #[test]
+   fn border_gradient() {
+      let lua = Lua::new();
+      let s = scene(
+         &lua,
+         r##"return { { border = true, border_gradient = { "#ff0000", "#0000ff" }, title = "t", lines = { "x", "y" } } }"##,
+      )
+      .unwrap();
+      let node = s.root;
+      let mut buf = Buffer::empty(Rect::new(0, 0, node.width, node.height));
+      node.render(buf.area, &mut buf, &mut Paint::default());
+      let bottom = node.height - 1;
+      assert_eq!(buf[(0, 0)].fg, Color::Rgb(255, 0, 0));
+      assert_eq!(buf[(0, bottom)].fg, Color::Rgb(0, 0, 255));
+      // The title text isn't recolored.
+      assert_eq!(buf[(1, 0)].symbol(), "t");
+      assert_ne!(buf[(1, 0)].fg, Color::Rgb(255, 0, 0));
+      assert!(
+         scene(
+            &lua,
+            r#"return { { border_gradient = { "nope" }, lines = { "x" } } }"#
+         )
+         .is_err()
       );
    }
 

@@ -763,6 +763,53 @@ mod tests {
    }
 
    #[test]
+   fn effects() {
+      let (lua, shared, _) = lua_with_api();
+      // konfig's color helpers come from konfig's own setup; stand-ins are enough here.
+      lua.load(r##"konfig = { color = { mix = function(a, b, t) return "#000000" end } }"##)
+         .exec()
+         .unwrap();
+      lock(&shared).effective =
+         "[colors]\ngreen = \"#00ff00\"\nbg = \"#111111\"\n[styles]\ngood = \"green\"\nok = { style = \"good\", fg = \"good\" }\n"
+            .parse()
+            .unwrap();
+      let eval = |src: &str| -> String { lua.load(src).eval().unwrap() };
+      // Style names resolve to their color.
+      assert_eq!(
+         eval(r#"return lf.color("good") .. lf.color("ok")"#),
+         "#00ff00#00ff00"
+      );
+      // A text bar splits its text at the fraction.
+      assert_eq!(
+         eval(
+            r#"local t = lf.textbar("abcd", 0.5, { color = "green" }); return t[1].text .. "|" .. t[2].text .. "|" .. t[1].bg"#
+         ),
+         "ab|cd|#00ff00"
+      );
+      assert_eq!(
+         eval(r#"local t = lf.textbar("abcd", 1, { color = "green" }); return #t .. t[1].text"#),
+         "1abcd"
+      );
+      assert_eq!(eval(r#"return lf.marquee("hi", 4).text"#), "hi  ");
+      assert_eq!(
+         lf_width(&lua, r#"return lf.marquee("a long line of text", 6).text"#),
+         6
+      );
+      assert!(eval(r#"return lf.spinner("ab")"#).len() == 1);
+      assert_eq!(
+         eval(
+            r#"local s = lf.segments({ { "a", "green" }, { nil, "bg" }, { "b", "bg" } }, { blend = 2 }); return #s .. s[1].text .. s[4].text"#
+         ),
+         "4 a  b "
+      );
+   }
+
+   fn lf_width(lua: &Lua, src: &str) -> usize {
+      let s: String = lua.load(src).eval().unwrap();
+      s.chars().count()
+   }
+
+   #[test]
    fn state_keeps_what_it_can() {
       let (lua, shared, _) = lua_with_api();
       let t: LuaTable = lua

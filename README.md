@@ -72,7 +72,8 @@ the built-in styles (`title key value dim accent good warn bad border button but
 link tooltip tooltip_border`) are made of them. So `{red}`, `fg = "purple"` and gradients
 follow the theme. `colors = { purple = "#c4a7e7", brand = "#f80" }` changes or adds colors,
 `styles = { ... }` changes or adds styles, and `lf.set("theme", "nord")` switches live.
-`lf.color("red")` gives the hex value, and `lf.theme()` / `lf.themes()` describe them.
+`lf.color("red")` gives the hex value (style names work too: `lf.color("warn")`), and
+`lf.theme()` / `lf.themes()` describe them.
 
 ### Text
 
@@ -95,6 +96,11 @@ follow the theme. `colors = { purple = "#c4a7e7", brand = "#f80" }` changes or a
   `lf.graph(values, width, height, opts)` returns lines for a braille area or line chart
   (`fill = false`), or a block chart (`blocks = true`). Both take `min`, `max`, `colors`
   (low → high) and `style`.
+* **Effects**: `lf.textbar("[4.1 GiB / 7.7 GiB]", 0.53)` is text that fills with color
+  like a progress bar (colored good → bad by value unless given a `color`).
+  `lf.segments({ { "kono", "fg" }, { "host", "cyan" } })` makes a title bar of colored
+  blocks with blended joins. `lf.marquee(text, width)` scrolls text that doesn't fit, and
+  `lf.spinner()` is an animated spinner.
 * **Long text**: `wrap = true` on a panel word-wraps its lines to its `width` (or
   `max_width`), and `overflow = "ellipsis"` cuts them with `…` instead. Styles and handlers
   survive the reflow.
@@ -103,7 +109,8 @@ follow the theme. `colors = { purple = "#c4a7e7", brand = "#f80" }` changes or a
 
 ### Boxes and layout
 
-Any panel can have `border`, `title`, `padding`, `margin`, `width`/`height` (cells or
+Any panel can have `border` (with `border_gradient = { "green", "blue" }` to fade it from
+top to bottom), `title` (text or spans, such as `lf.segments`), `padding`, `margin`, `width`/`height` (cells or
 `"50%"`), `min_`/`max_` sizes, `align`/`valign` and a fill `style`. Groups (`lf.row`,
 `lf.column`) take `gap`, `justify` (start, center, end, between, around, evenly), `cross`
 (start, center, end, stretch), and children with `grow = n` share leftover space.

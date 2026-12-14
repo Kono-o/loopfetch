@@ -18,17 +18,30 @@ L.num = num
 
 ---------------------------------------------------------------- theme
 
-local colors_cache, colors_tick
-local function theme_colors()
+local colors_cache, styles_cache, colors_tick
+local function theme_tables()
    local t = L.tick()
-   if colors_tick ~= t then colors_cache, colors_tick = L.get("colors") or {}, t end
-   return colors_cache
+   if colors_tick ~= t then
+      colors_cache, styles_cache, colors_tick = L.get("colors") or {}, L.get("styles") or {}, t
+   end
+   return colors_cache, styles_cache
 end
+local function theme_colors() return (theme_tables()) end
 
---- A theme color's hex ("purple" → "#cba6f7"); anything else is returned as is.
+--- A color as hex: theme colors ("purple" → "#cba6f7") and style names (their foreground,
+--- so lf.color(lf.heat(n)) works) are looked up; anything else is returned as is.
 function L.color(c)
    if type(c) ~= "string" then return c end
-   return theme_colors()[c] or theme_colors()[c:lower()] or c
+   local colors, styles = theme_tables()
+   for _ = 1, 8 do -- styles may name styles; stop on loops
+      local found = colors[c] or colors[c:lower()]
+      if found then return found end
+      local st = styles[c]
+      if type(st) == "table" then st = st.fg or st.color end
+      if type(st) ~= "string" then return c end
+      c = st
+   end
+   return c
 end
 
 --- Map lf.color over a list of colors.
@@ -657,6 +670,119 @@ function L.chars(text, fn)
       end
    end
    return spans
+end
+
+---------------------------------------------------------------- effects
+
+-- Characters of `text` with their cell widths.
+local function cells(text)
+   local out = {}
+   for _, cp in utf8.codes(tostring(text)) do
+      local ch = utf8.char(cp)
+      out[#out + 1] = { ch, L.width(ch) }
+   end
+   return out
+end
+
+local function handlers(spans, opts)
+   spans.on_click, spans.on_scroll, spans.hover, spans.id, spans.tooltip =
+      opts.on_click, opts.on_scroll, opts.hover, opts.id, opts.tooltip
+   return spans
+end
+
+--- Text that is its own progress bar: the first `fraction` of it sits on `color`, the rest
+--- on a dimmed `color`. lf.textbar("[4.1 GiB / 7.7 GiB]", 0.53)
+--- opts: { color (default: by value, good → warn → bad), lo = 50, hi = 80 (thresholds for
+---         that, in percent), fg = "bg" (text on the filled part; the rest is in `color`),
+---         dim = 0.7 (how far the rest's background fades toward the theme's), bold = true,
+---         plus on_click/on_scroll/hover/id/tooltip }
+function L.textbar(text, fraction, opts)
+   opts = opts or {}
+   local f = num(fraction) or 0
+   if f > 1.0001 then f = f / 100 end
+   f = math.max(0, math.min(1, f))
+   local color = L.color(opts.color or L.heat(f * 100, opts.lo or 50, opts.hi or 80))
+   local rest = K().color.mix(color, L.color("bg"), opts.dim or 0.7)
+   local fg = L.color(opts.fg or "bg")
+   local bold = opts.bold ~= false
+   local cs = cells(text)
+   local total = 0
+   for _, c in ipairs(cs) do total = total + c[2] end
+   local split = math.floor(f * total + 0.5)
+   local a, b, w = {}, {}, 0
+   for _, c in ipairs(cs) do
+      if w < split then a[#a + 1] = c[1] else b[#b + 1] = c[1] end
+      w = w + c[2]
+   end
+   local spans = {}
+   if #a > 0 then spans[#spans + 1] = { text = table.concat(a), fg = fg, bg = color, bold = bold } end
+   if #b > 0 then spans[#spans + 1] = { text = table.concat(b), fg = color, bg = rest, bold = bold } end
+   return handlers(spans, opts)
+end
+
+--- Colored blocks joined by short blends, for title bars:
+--- lf.segments({ { "kono", "fg" }, { "ouroboros", "cyan" }, { "3h 2m", "blue" } })
+--- Each segment is { text, background, fg = text color (default "bg"), bold = true }.
+--- opts: { blend = 3 (cells of fade between segments), pad = 1 }
+function L.segments(list, opts)
+   opts = opts or {}
+   local blend, pad = opts.blend or 3, string.rep(" ", opts.pad or 1)
+   local spans = {}
+   local prev
+   for _, seg in ipairs(list) do
+      if seg[1] ~= nil and seg[1] ~= "" then
+         local bg = L.color(seg[2] or "fg")
+         if prev then
+            for i = 1, blend do
+               spans[#spans + 1] = { text = " ", bg = K().color.mix(prev, bg, i / (blend + 1)) }
+            end
+         end
+         spans[#spans + 1] = {
+            text = pad .. tostring(seg[1]) .. pad,
+            fg = L.color(seg.fg or "bg"),
+            bg = bg,
+            bold = seg.bold ~= false,
+         }
+         prev = bg
+      end
+   end
+   return spans
+end
+
+--- `text` scrolling through a window `width` cells wide (shown as is when it fits).
+--- opts: { speed = 4 (cells per second), gap = "   " (between repeats), style }
+function L.marquee(text, width, opts)
+   opts = opts or {}
+   text = tostring(text or "")
+   width = math.max(1, math.floor(width or 20))
+   if L.width(text) <= width then
+      return L.span(text .. string.rep(" ", width - L.width(text)), opts.style)
+   end
+   local cs = cells(text .. (opts.gap or "   "))
+   local start = math.floor(L.time() * (opts.speed or 4)) % #cs
+   local out, w, i = {}, 0, start
+   while true do
+      local c = cs[i % #cs + 1]
+      if w + c[2] > width then break end
+      out[#out + 1] = c[1]
+      w = w + c[2]
+      i = i + 1
+   end
+   return L.span(table.concat(out) .. string.rep(" ", width - w), opts.style)
+end
+
+local SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+
+--- The current frame of a spinner. frames = a list or a string of single characters
+--- (default braille dots); speed = frames per second (default 10).
+function L.spinner(frames, speed)
+   if type(frames) == "string" then
+      local list = {}
+      for _, cp in utf8.codes(frames) do list[#list + 1] = utf8.char(cp) end
+      frames = list
+   end
+   frames = frames or SPINNER
+   return frames[math.floor(L.time() * (speed or 10)) % #frames + 1]
 end
 
 ---------------------------------------------------------------- interaction
